@@ -1244,7 +1244,62 @@ async function mainLinks(link) {
     };
   }
 
-  throw new Error('শুধু MEGA বা PixelDrain লিংক দিন');
+  // MediaFire folder
+  if ((m = t.match(MF_FOLDER_RE))) {
+    const folderKey = m[1];
+    let title = 'MediaFire Folder';
+    try {
+      const info = await mfApi('folder/get_info.php', { folder_key: folderKey });
+      if (info.folder_info && info.folder_info.name) title = info.folder_info.name;
+    } catch (e) {}
+    const all = [];
+    await mfCollect(folderKey, [], all, 0);
+    const vids = all
+      .filter((f) => VIDEO_EXT.test(f.name || ''))
+      .sort((a, b) => collator.compare(a.parts.join('/') + a.name, b.parts.join('/') + b.name));
+    return { ok: true, title, host: 'MEDIAFIRE', items: await mfMainItems(vids) };
+  }
+
+  // MediaFire single file
+  if ((m = t.match(MF_FILE_RE))) {
+    const key = m[1] || m[2];
+    let name = 'file';
+    let size = 0;
+    try {
+      const info = await mfApi('file/get_info.php', { quick_key: key });
+      if (info.file_info) {
+        name = info.file_info.filename || name;
+        size = parseInt(info.file_info.size, 10) || 0;
+      }
+    } catch (e) {}
+    return { ok: true, title: name, host: 'MEDIAFIRE', items: await mfMainItems([{ key, name, size }]) };
+  }
+
+  throw new Error('শুধু MEGA, MediaFire বা PixelDrain লিংক দিন');
+}
+
+// MediaFire-এর আসল direct লিংক (download*.mediafire.com), Render প্রক্সি ছাড়া
+async function mfMainItems(files) {
+  const out = [];
+  for (let i = 0; i < files.length; i += 5) {
+    const batch = files.slice(i, i + 5);
+    const res = await Promise.all(batch.map(async (f) => {
+      let url;
+      try {
+        url = await resolveMf(f.key);
+      } catch (e) {
+        url = 'https://www.mediafire.com/file/' + f.key + '/file';
+      }
+      return {
+        name: f.name,
+        size: f.size,
+        sizeText: formatSize(f.size),
+        links: [{ label: 'mediafire direct', url }]
+      };
+    }));
+    out.push(...res);
+  }
+  return out;
 }
 
 app.post('/api/main', async (req, res) => {
@@ -1277,7 +1332,7 @@ a.home{color:#22d3ee;font-size:13px}
 </style></head><body>
 <a class="home" href="/">← Render লিংক পেজ</a>
 <h2>Main Host Direct Links</h2>
-<p class="m">PixelDrain (.com / .dev) ও MEGA লিংক দিন, প্রতি লাইনে একটি।</p>
+<p class="m">PixelDrain (.com / .dev), MediaFire ও MEGA লিংক দিন, প্রতি লাইনে একটি। এখানকার লিংকগুলো সরাসরি মূল হোস্টের, Render সার্ভারের সাথে কোনো সম্পর্ক নেই।</p>
 <textarea id="t" placeholder="https://pixeldrain.com/u/XXXX&#10;https://pixeldrain.com/l/XXXX&#10;https://mega.nz/folder/XXXX#KEY"></textarea>
 <button id="go">Generate</button>
 <div id="out"></div>
