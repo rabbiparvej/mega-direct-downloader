@@ -1171,6 +1171,154 @@ app.get('/pdz/:id/:idx/:name?', async (req, res) => {
   }
 });
 
+// ===== MAIN HOST LINKS (আলাদা পেজ: /main) =====
+const PD_HOSTS = ['https://pixeldrain.com', 'https://pixeldrain.dev'];
+
+function pdMainItem(id, name, size) {
+  return {
+    name,
+    sizeText: formatSize(size || 0),
+    size: size || 0,
+    links: PD_HOSTS.map((h) => ({
+      label: h.replace('https://', ''),
+      url: h + '/api/file/' + id + '?download'
+    }))
+  };
+}
+
+async function mainLinks(link) {
+  const t = String(link).trim();
+  let m;
+
+  // MEGA folder
+  if ((m = t.match(MEGA_RE))) {
+    const [, folderId, key, subType, subId] = m;
+    const root = await getFolder(folderId, key);
+    let nodes = indexNodes(root).filter((x) => !x.node.directory);
+    if (subType === 'file' && subId) nodes = nodes.filter((x) => x.node.nodeId === subId);
+    const items = nodes
+      .filter((x) => VIDEO_EXT.test(x.node.name || ''))
+      .sort((a, b) => collator.compare(a.parts.join('/'), b.parts.join('/')))
+      .map((x) => ({
+        name: x.node.name,
+        size: x.node.size,
+        sizeText: formatSize(x.node.size),
+        links: [{
+          label: 'mega.nz',
+          url: 'https://mega.nz/folder/' + folderId + '#' + key + '/file/' + x.node.nodeId
+        }]
+      }));
+    return { ok: true, title: root.name || 'MEGA Folder', host: 'MEGA', items };
+  }
+
+  // MEGA single file
+  if ((m = t.match(MEGA_FILE_RE))) {
+    const fileId = m[1] || m[2];
+    const key = m[3];
+    const f = await getSingleFile(fileId, key);
+    return {
+      ok: true, title: f.name || 'file', host: 'MEGA',
+      items: [{
+        name: f.name, size: f.size, sizeText: formatSize(f.size),
+        links: [{ label: 'mega.nz', url: 'https://mega.nz/file/' + fileId + '#' + key }]
+      }]
+    };
+  }
+
+  // PixelDrain list
+  if ((m = t.match(PD_LIST_RE))) {
+    const data = await pdJson('list/' + m[1]);
+    const items = (data.files || [])
+      .filter((f) => VIDEO_EXT.test(f.name || ''))
+      .sort((a, b) => collator.compare(a.name || '', b.name || ''))
+      .map((f) => pdMainItem(f.id, f.name, f.size));
+    return { ok: true, title: data.title || 'PixelDrain List', host: 'PIXELDRAIN', items };
+  }
+
+  // PixelDrain file (ZIP হলেও ZIP ফাইলের মূল লিংক দেওয়া হয়)
+  if ((m = t.match(PD_FILE_RE))) {
+    const info = await pdJson('file/' + m[1] + '/info');
+    return {
+      ok: true, title: info.name || 'file', host: 'PIXELDRAIN',
+      items: [pdMainItem(m[1], info.name || 'file', info.size)]
+    };
+  }
+
+  throw new Error('শুধু MEGA বা PixelDrain লিংক দিন');
+}
+
+app.post('/api/main', async (req, res) => {
+  const links = Array.isArray(req.body.links) ? req.body.links : [];
+  if (!links.length) return res.status(400).json({ ok: false, error: 'No links provided' });
+  const results = [];
+  for (const link of links.slice(0, 20)) {
+    try {
+      results.push({ link, ...(await mainLinks(link)) });
+    } catch (err) {
+      results.push({ link, ok: false, error: err.message || 'Failed' });
+    }
+  }
+  res.json({ results });
+});
+
+const MAIN_PAGE = String.raw`<!DOCTYPE html>
+<html lang="bn"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Main Host Links</title>
+<style>
+body{font-family:system-ui,'Hind Siliguri',sans-serif;background:#0c0c16;color:#f4f4fb;margin:0;padding:20px;max-width:860px;margin:auto}
+textarea{width:100%;min-height:130px;padding:14px;border-radius:12px;border:1px solid #333;background:#000;color:#fff;font:13px monospace;box-sizing:border-box}
+button,a.b{background:#8b5cf6;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;margin:4px 4px 0 0;font-size:13px}
+button.g{background:#2a2a40}
+.card{background:#14141f;border:1px solid #2a2a40;border-radius:16px;padding:16px;margin-top:16px}
+.it{border-top:1px solid #2a2a40;padding:12px 0;word-break:break-word}
+.m{color:#9494ad;font-size:12px}.e{color:#fb7185}
+a.home{color:#22d3ee;font-size:13px}
+</style></head><body>
+<a class="home" href="/">← Render লিংক পেজ</a>
+<h2>Main Host Direct Links</h2>
+<p class="m">PixelDrain (.com / .dev) ও MEGA লিংক দিন, প্রতি লাইনে একটি।</p>
+<textarea id="t" placeholder="https://pixeldrain.com/u/XXXX&#10;https://pixeldrain.com/l/XXXX&#10;https://mega.nz/folder/XXXX#KEY"></textarea>
+<button id="go">Generate</button>
+<div id="out"></div>
+<script>
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+var all=[];
+document.getElementById('go').onclick=function(){
+  var links=document.getElementById('t').value.split(/\s+/).filter(Boolean);
+  if(!links.length)return;
+  var out=document.getElementById('out');out.innerHTML='<p class="m">Loading...</p>';
+  fetch('/api/main',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({links:links})})
+  .then(function(r){return r.json()}).then(function(d){
+    all=[];var h='';
+    (d.results||[]).forEach(function(r){
+      if(!r.ok){h+='<div class="card e">'+esc(r.error)+'<div class="m">'+esc(r.link)+'</div></div>';return}
+      h+='<div class="card"><b>'+esc(r.title)+'</b> <span class="m">'+esc(r.host)+' · '+r.items.length+' ফাইল</span>';
+      r.items.forEach(function(it){
+        h+='<div class="it">'+esc(it.name)+' <span class="m">'+esc(it.sizeText)+'</span><br>';
+        it.links.forEach(function(l){
+          all.push(l.url);
+          h+='<a class="b" href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.label)+'</a>'+
+             '<button class="g" data-c="'+esc(l.url)+'">Copy</button>';
+        });
+        h+='</div>';
+      });
+      h+='</div>';
+    });
+    if(all.length)h='<button id="ca">Copy All ('+all.length+')</button>'+h;
+    out.innerHTML=h;
+  }).catch(function(){out.innerHTML='<p class="e">সার্ভারে সমস্যা</p>'});
+};
+document.getElementById('out').onclick=function(e){
+  var c=e.target.getAttribute('data-c');
+  if(c){navigator.clipboard.writeText(c);e.target.textContent='Copied!';return}
+  if(e.target.id==='ca'){navigator.clipboard.writeText(all.join('\n'));e.target.textContent='Copied!'}
+};
+</script></body></html>`;
+
+app.get('/main', (req, res) => res.type('html').send(MAIN_PAGE));
+// ===== END MAIN HOST LINKS =====
+
 app.get('/health', (req, res) => res.json({ ok: true }));
 
 const PAGE = String.raw`<!DOCTYPE html>
@@ -1248,6 +1396,8 @@ nav{display:flex;align-items:center;justify-content:space-between;margin-bottom:
 .icon-btn{width:40px;height:40px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;display:grid;place-items:center;transition:.2s}
 .icon-btn:hover{background:var(--panel-3);transform:translateY(-1px)}
 .icon-btn svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.main-link{display:inline-flex;align-items:center;padding:0 14px;height:40px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:13px;font-weight:600;text-decoration:none;transition:.2s}
+.main-link:hover{background:var(--panel-3);transform:translateY(-1px)}
 .hero{text-align:center;margin-bottom:38px}
 .hero h1{font-size:clamp(38px,7vw,68px);font-weight:800;letter-spacing:-.04em;line-height:1.05;margin-bottom:16px;
   background:linear-gradient(110deg,var(--text) 10%,var(--a2) 50%,var(--a1) 75%,var(--a3));
@@ -1380,6 +1530,7 @@ footer b{background:var(--grad);-webkit-background-clip:text;background-clip:tex
     </div>
     <div class="nav-r">
       <span class="status"><i></i> Server Online</span>
+      <a class="main-link" href="/main">Main Links</a>
       <button class="icon-btn" id="theme" title="Theme" aria-label="Theme">
         <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
