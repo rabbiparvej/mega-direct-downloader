@@ -1171,23 +1171,25 @@ app.get('/pdz/:id/:idx/:name?', async (req, res) => {
   }
 });
 
-// ===== MAIN HOST LINKS (আলাদা পেজ: /main) =====
-const PD_HOSTS = ['https://pixeldrain.com', 'https://pixeldrain.dev'];
+// ===== HOSTING DIRECT LINKS (আলাদা পেজ: /hosting) =====
+// যে ডোমেইনের লিংক দেওয়া হবে, শুধু সেই ডোমেইনেরই Download লিংক আসবে
+function pdHostOf(link) {
+  const m = /pixeldrain\.(com|net|dev|nl|biz|tech)/i.exec(String(link));
+  return 'https://pixeldrain.' + (m ? m[1].toLowerCase() : 'com');
+}
 
-function pdMainItem(id, name, size) {
+function pdMainItem(host, id, name, size) {
   return {
     name,
-    sizeText: formatSize(size || 0),
     size: size || 0,
-    links: PD_HOSTS.map((h) => ({
-      label: h.replace('https://', ''),
-      url: h + '/api/file/' + id + '?download'
-    }))
+    sizeText: formatSize(size || 0),
+    links: [{ label: host.replace('https://', ''), url: host + '/api/file/' + id + '?download' }]
   };
 }
 
 async function mainLinks(link) {
   const t = String(link).trim();
+  const host = pdHostOf(t);
   let m;
 
   // MEGA folder
@@ -1231,18 +1233,17 @@ async function mainLinks(link) {
     const items = (data.files || [])
       .filter((f) => VIDEO_EXT.test(f.name || ''))
       .sort((a, b) => collator.compare(a.name || '', b.name || ''))
-      .map((f) => pdMainItem(f.id, f.name, f.size));
+      .map((f) => pdMainItem(host, f.id, f.name, f.size));
     return { ok: true, title: data.title || 'PixelDrain List', host: 'PIXELDRAIN', items };
   }
 
-  // PixelDrain file (ZIP হলেও ZIP ফাইলের মূল লিংক দেওয়া হয়)
+  // PixelDrain file / ZIP
   if ((m = t.match(PD_FILE_RE))) {
     const fileId = m[1];
     const info = await pdJson('file/' + fileId + '/info');
     const isZip = /\.zip$/i.test(info.name || '') || /zip/i.test(info.mime_type || '');
 
     if (isZip) {
-      // ZIP-এর ভেতরের প্রতিটি ফাইলের PixelDrain-এর নিজস্ব লিংক
       const zip = await getPdZip(fileId, info);
       const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
       const items = zip.entries
@@ -1254,10 +1255,10 @@ async function mainLinks(link) {
           name: e.clean.split('/').pop(),
           size: e.uncompSize,
           sizeText: formatSize(e.uncompSize),
-          links: PD_HOSTS.map((h) => ({
-            label: h.replace('https://', ''),
-            url: h + '/api/file/' + fileId + '/info/zip/' + encPath(e.clean)
-          }))
+          links: [{
+            label: host.replace('https://', ''),
+            url: host + '/api/file/' + fileId + '/info/zip/' + encPath(e.clean)
+          }]
         }));
       if (!items.length) throw new Error('ZIP-এর ভেতরে কোনো ভিডিও পাওয়া যায়নি');
       return { ok: true, title: info.name || 'ZIP', host: 'PIXELDRAIN ZIP', items };
@@ -1265,7 +1266,7 @@ async function mainLinks(link) {
 
     return {
       ok: true, title: info.name || 'file', host: 'PIXELDRAIN',
-      items: [pdMainItem(fileId, info.name || 'file', info.size)]
+      items: [pdMainItem(host, fileId, info.name || 'file', info.size)]
     };
   }
 
@@ -1303,7 +1304,7 @@ async function mainLinks(link) {
   throw new Error('শুধু MEGA, MediaFire বা PixelDrain লিংক দিন');
 }
 
-// MediaFire-এর আসল direct লিংক (download*.mediafire.com), Render প্রক্সি ছাড়া
+// MediaFire-এর আসল direct লিংক (download*.mediafire.com)
 async function mfMainItems(files) {
   const out = [];
   for (let i = 0; i < files.length; i += 5) {
@@ -1327,7 +1328,7 @@ async function mfMainItems(files) {
   return out;
 }
 
-app.post('/api/main', async (req, res) => {
+app.post('/api/hosting', async (req, res) => {
   const links = Array.isArray(req.body.links) ? req.body.links : [];
   if (!links.length) return res.status(400).json({ ok: false, error: 'No links provided' });
   const results = [];
@@ -1341,62 +1342,287 @@ app.post('/api/main', async (req, res) => {
   res.json({ results });
 });
 
-const MAIN_PAGE = String.raw`<!DOCTYPE html>
-<html lang="bn"><head><meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hosting Direct Download Links</title>
-<style>
-body{font-family:system-ui,'Hind Siliguri',sans-serif;background:#0c0c16;color:#f4f4fb;margin:0;padding:20px;max-width:860px;margin:auto}
-textarea{width:100%;min-height:130px;padding:14px;border-radius:12px;border:1px solid #333;background:#000;color:#fff;font:13px monospace;box-sizing:border-box}
-button,a.b{background:#8b5cf6;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;margin:4px 4px 0 0;font-size:13px}
-button.g{background:#2a2a40}
-.card{background:#14141f;border:1px solid #2a2a40;border-radius:16px;padding:16px;margin-top:16px}
-.it{border-top:1px solid #2a2a40;padding:12px 0;word-break:break-word}
-.m{color:#9494ad;font-size:12px}.e{color:#fb7185}
-a.home{color:#22d3ee;font-size:13px}
-</style></head><body>
-<h2>Hosting Direct Download Links</h2>
-<p class="m">PixelDrain (.com / .dev), MediaFire ও MEGA লিংক দিন, প্রতি লাইনে একটি। এখানকার লিংকগুলো সরাসরি মূল হোস্টের, Render সার্ভারের সাথে কোনো সম্পর্ক নেই।</p>
-<textarea id="t" placeholder="https://pixeldrain.com/u/XXXX&#10;https://pixeldrain.com/l/XXXX&#10;https://mega.nz/folder/XXXX#KEY"></textarea>
-<button id="go">Generate</button>
-<div id="out"></div>
-<script>
-function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-var all=[];
-document.getElementById('go').onclick=function(){
-  var links=document.getElementById('t').value.split(/\s+/).filter(Boolean);
-  if(!links.length)return;
-  var out=document.getElementById('out');out.innerHTML='<p class="m">Loading...</p>';
-  fetch('/api/main',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({links:links})})
-  .then(function(r){return r.json()}).then(function(d){
-    all=[];var h='';
-    (d.results||[]).forEach(function(r){
-      if(!r.ok){h+='<div class="card e">'+esc(r.error)+'<div class="m">'+esc(r.link)+'</div></div>';return}
-      h+='<div class="card"><b>'+esc(r.title)+'</b> <span class="m">'+esc(r.host)+' · '+r.items.length+' ফাইল</span>';
-      r.items.forEach(function(it){
-        h+='<div class="it">'+esc(it.name)+' <span class="m">'+esc(it.sizeText)+'</span><br>'+(it.note?'<div class="m">'+esc(it.note)+'</div>':'');
-        it.links.forEach(function(l){
-          all.push(l.url);
-          h+='<a class="b" href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.label)+'</a>'+
-             '<button class="g" data-c="'+esc(l.url)+'">Copy</button>';
-        });
-        h+='</div>';
-      });
-      h+='</div>';
-    });
-    if(all.length)h='<button id="ca">Copy All ('+all.length+')</button>'+h;
-    out.innerHTML=h;
-  }).catch(function(){out.innerHTML='<p class="e">সার্ভারে সমস্যা</p>'});
-};
-document.getElementById('out').onclick=function(e){
-  var c=e.target.getAttribute('data-c');
-  if(c){navigator.clipboard.writeText(c);e.target.textContent='Copied!';return}
-  if(e.target.id==='ca'){navigator.clipboard.writeText(all.join('\n'));e.target.textContent='Copied!'}
-};
-</script></body></html>`;
+const HOSTING_BODY = String.raw`<style>
+.hitem{display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;padding:14px 24px;border-bottom:1px solid var(--line);transition:.15s}
+.hitem:last-child{border-bottom:0}
+.hitem:hover{background:var(--panel-2)}
+.hurl{font:500 11.5px 'JetBrains Mono',monospace;color:var(--muted);margin-top:6px;word-break:break-all;line-height:1.5}
+@media(max-width:720px){.hitem{grid-template-columns:1fr;padding:14px 16px}.hitem .idx{display:none}.hitem .actions .btn{flex:1}}
+</style>
+<div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div><div class="grid-bg"></div>
+<div class="wrap">
+  <nav>
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg></div>
+      MegaDL
+    </div>
+    <div class="nav-r">
+      <a class="main-link" href="/">Main Page</a>
+      <button class="icon-btn" id="theme" title="Theme" aria-label="Theme">
+        <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+    </div>
+  </nav>
 
-app.get(['/hosting', '/main'], (req, res) => res.type('html').send(MAIN_PAGE));
-// ===== END MAIN HOST LINKS =====
+  <header class="hero">
+    <h1>Get Hosting Url</h1>
+    <p>PixelDrain, MediaFire বা MEGA লিংক দিন। যে ডোমেইনের লিংক দেবেন (.com বা .dev), শুধু সেই ডোমেইনেরই Direct Download লিংক পাবেন। এখানকার লিংকে Render বা MegaDL সার্ভারের কোনো সম্পর্ক নেই।</p>
+    <div class="chips">
+      <span class="chip"><b style="background:var(--a1)"></b>PixelDrain .com / .dev</span>
+      <span class="chip"><b style="background:var(--a2)"></b>MediaFire</span>
+      <span class="chip"><b style="background:var(--err)"></b>MEGA</span>
+    </div>
+  </header>
+
+  <section class="card input-card">
+    <div class="ta-wrap">
+      <textarea id="links" spellcheck="false" placeholder="প্রতি লাইনে একটি করে লিংক দিন&#10;https://pixeldrain.com/u/XXXXXXXX&#10;https://pixeldrain.dev/u/XXXXXXXX&#10;https://pixeldrain.com/l/XXXXXXXX"></textarea>
+      <div class="ta-tools">
+        <span class="counter" id="counter">0 লিংক</span>
+        <span style="display:flex;gap:8px">
+          <button class="mini" id="paste" type="button">Paste</button>
+          <button class="mini" id="clear" type="button">Clear</button>
+        </span>
+      </div>
+    </div>
+    <div class="row">
+      <span class="hint">একসাথে সর্বোচ্চ ২০টি লিংক · <span class="kbd">Ctrl</span>+<span class="kbd">Enter</span> চাপলেই Generate</span>
+      <button class="btn btn-primary" id="go">
+        <svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
+        <span>Get Hosting Url</span>
+      </button>
+    </div>
+  </section>
+
+  <div id="results"></div>
+  <footer>Powered by <b>MegaDL</b></footer>
+</div>
+<div class="toasts" id="toasts"></div>
+
+<script>
+var $ = function (s) { return document.querySelector(s); };
+var results = [];
+var ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+var ICON_FILE = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>';
+var ICON_WARN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>';
+
+function store(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+if (load('megadl-theme') === 'light') document.documentElement.setAttribute('data-theme', 'light');
+$('#theme').addEventListener('click', function () {
+  var root = document.documentElement;
+  var next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+  root.setAttribute('data-theme', next);
+  store('megadl-theme', next);
+});
+
+function toast(msg, bad) {
+  var t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(function () {
+    t.classList.add('out');
+    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, 300);
+  }, 2000);
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  return new Promise(function (resolve) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy');
+    document.body.removeChild(ta); resolve();
+  });
+}
+function flash(btn, msg) {
+  var old = btn.getAttribute('data-label') || btn.innerHTML;
+  btn.setAttribute('data-label', old);
+  btn.textContent = msg;
+  btn.classList.add('done');
+  setTimeout(function () { btn.innerHTML = old; btn.classList.remove('done'); }, 1400);
+}
+function saveTxt(name, text) {
+  var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+}
+function fmt(bytes) {
+  var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, n = bytes;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i === 0 ? 0 : 2) + ' ' + u[i];
+}
+function extOf(name) {
+  var m = /\.([A-Za-z0-9]+)$/.exec(name || '');
+  return m ? m[1] : 'file';
+}
+function srcClass(host) {
+  if (/^MEDIAFIRE/.test(host)) return 'mf';
+  if (/^PIXELDRAIN/.test(host)) return 'pd';
+  return 'mega';
+}
+function allUrls() {
+  var out = [];
+  results.forEach(function (r) {
+    if (r.ok) r.items.forEach(function (it) { it.links.forEach(function (l) { out.push(l.url); }); });
+  });
+  return out;
+}
+function countLinks() {
+  $('#counter').textContent = $('#links').value.split(/\s+/).filter(Boolean).length + ' লিংক';
+}
+$('#links').addEventListener('input', countLinks);
+$('#paste').addEventListener('click', function () {
+  if (!navigator.clipboard || !navigator.clipboard.readText) return toast('Paste সাপোর্ট নেই, Ctrl+V ব্যবহার করুন', true);
+  navigator.clipboard.readText().then(function (t) {
+    var ta = $('#links');
+    ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + t.trim();
+    countLinks();
+  }).catch(function () { toast('Clipboard এক্সেস পাওয়া যায়নি', true); });
+});
+$('#clear').addEventListener('click', function () {
+  $('#links').value = ''; countLinks(); $('#links').focus();
+});
+
+function itemHtml(it, i) {
+  var links = it.links.map(function (l) {
+    return '<div class="hurl">' + esc(l.url) + '</div>';
+  }).join('');
+  var first = it.links[0];
+  return '<li class="hitem">' +
+    '<div class="idx">' + (i + 1) + '</div>' +
+    '<div><div class="name">' + esc(it.name) + '</div>' +
+    '<div class="sub"><span class="pill ext">' + esc(extOf(it.name)) + '</span>' +
+    (it.sizeText ? '<span class="pill">' + esc(it.sizeText) + '</span>' : '') +
+    '<span class="pill">' + esc(first.label) + '</span></div>' + links + '</div>' +
+    '<div class="actions">' +
+    '<button class="btn btn-ghost btn-sm" data-copy="' + esc(first.url) + '">Copy</button>' +
+    '<a class="btn btn-primary btn-sm" href="' + esc(first.url) + '" target="_blank" rel="noopener">Download</a>' +
+    '</div></li>';
+}
+
+function render(list) {
+  results = list;
+  var box = $('#results');
+  box.innerHTML = '';
+  var ok = 0, files = 0, bytes = 0;
+  list.forEach(function (r) {
+    if (r.ok) { ok++; files += r.items.length; r.items.forEach(function (x) { bytes += x.size || 0; }); }
+  });
+  if (files > 0) {
+    var st = document.createElement('div');
+    st.className = 'stats';
+    st.innerHTML =
+      '<div class="card stat"><small>Sources</small><strong>' + ok + '</strong></div>' +
+      '<div class="card stat"><small>Videos</small><strong>' + files + '</strong></div>' +
+      '<div class="card stat"><small>Total Size</small><strong>' + esc(fmt(bytes)) + '</strong></div>';
+    box.appendChild(st);
+    var bar = document.createElement('div');
+    bar.className = 'card topbar';
+    bar.innerHTML =
+      '<div><div class="f-title">সব ফাইলের Hosting Download লিংক</div>' +
+      '<div class="f-meta">মোট ' + files + ' টি ফাইল প্রস্তুত</div></div>' +
+      '<div class="tb-actions">' +
+      '<button class="btn btn-primary" data-copyevery="1">Copy All Links</button>' +
+      '<button class="btn btn-ghost" data-txtevery="1">Download .txt</button></div>';
+    box.appendChild(bar);
+  }
+  list.forEach(function (r, ri) {
+    var el = document.createElement('section');
+    el.className = 'card folder';
+    el.style.animationDelay = (ri * 70) + 'ms';
+    if (!r.ok) {
+      el.innerHTML = '<div class="err">' + ICON_WARN + '<div>' + esc(r.error || 'Error') +
+        '<div class="f-meta">' + esc(r.link) + '</div></div></div>';
+      box.appendChild(el);
+      return;
+    }
+    var s = srcClass(r.host);
+    el.innerHTML =
+      '<div class="f-head"><div class="f-id"><div class="f-ico">' + (r.items.length > 1 ? ICON_FOLDER : ICON_FILE) + '</div>' +
+      '<div style="min-width:0"><div class="f-title">' + esc(r.title) + '</div>' +
+      '<div class="f-meta"><span class="src ' + s + '">' + esc(r.host) + '</span>' +
+      '<span>' + r.items.length + ' ফাইল</span></div></div></div>' +
+      '<div class="f-tools"><button class="btn btn-ghost btn-sm" data-copyall="' + ri + '">Copy Folder Links</button></div></div>' +
+      (r.items.length
+        ? '<ul class="list">' + r.items.map(itemHtml).join('') + '</ul>'
+        : '<div class="empty">কোনো ফাইল পাওয়া যায়নি</div>');
+    box.appendChild(el);
+  });
+}
+
+$('#results').addEventListener('click', function (e) {
+  var t = e.target;
+  var c = t.closest('[data-copy]');
+  if (c) {
+    copyText(c.getAttribute('data-copy')).then(function () { flash(c, 'Copied!'); toast('লিংক কপি হয়েছে'); });
+    return;
+  }
+  var ev = t.closest('[data-copyevery]');
+  if (ev) {
+    var every = allUrls();
+    copyText(every.join('\n')).then(function () { flash(ev, 'Copied ' + every.length + '!'); toast(every.length + ' টি লিংক কপি হয়েছে'); });
+    return;
+  }
+  var tx = t.closest('[data-txtevery]');
+  if (tx) { saveTxt('hosting-links.txt', allUrls().join('\n')); toast('links.txt ডাউনলোড শুরু হয়েছে'); return; }
+  var a = t.closest('[data-copyall]');
+  if (a) {
+    var r = results[parseInt(a.getAttribute('data-copyall'), 10)];
+    var urls = [];
+    r.items.forEach(function (it) { it.links.forEach(function (l) { urls.push(l.url); }); });
+    copyText(urls.join('\n')).then(function () { flash(a, 'Copied!'); toast(urls.length + ' টি লিংক কপি হয়েছে'); });
+  }
+});
+
+function generate() {
+  var btn = $('#go');
+  if (btn.disabled) return;
+  var links = $('#links').value.split(/\s+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  if (!links.length) return toast('কমপক্ষে একটি লিংক দিন', true);
+  btn.disabled = true;
+  var old = btn.innerHTML;
+  btn.innerHTML = '<span class="spinner"></span> Loading...';
+  $('#results').innerHTML = '<section class="card folder"><div class="skeleton"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div></section>';
+  fetch('/api/hosting', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ links: links })
+  })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      render(d.results || []);
+      $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    })
+    .catch(function () {
+      $('#results').innerHTML = '';
+      toast('সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন', true);
+    })
+    .finally(function () { btn.disabled = false; btn.innerHTML = old; });
+}
+$('#go').addEventListener('click', generate);
+document.addEventListener('keydown', function (e) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') generate();
+});
+countLinks();
+</script>
+</body>
+</html>`;
+
+// মূল পেজের <head> (CSS, ফন্ট) পুনরায় ব্যবহার করা হয়, তাই ডিজাইন হুবহু এক
+app.get(['/hosting', '/main'], (req, res) => {
+  const head = PAGE.match(/<head>[\s\S]*?<\/head>/)[0]
+    .replace(/<title>[\s\S]*?<\/title>/, '<title>Get Hosting Url</title>');
+  res.type('html').send('<!DOCTYPE html>\n<html lang="bn" data-theme="dark">\n' + head + '\n<body>\n' + HOSTING_BODY);
+});
+// ===== END HOSTING DIRECT LINKS =====
 
 app.get('/health', (req, res) => res.json({ ok: true }));
 
@@ -1609,6 +1835,7 @@ footer b{background:var(--grad);-webkit-background-clip:text;background-clip:tex
     </div>
     <div class="nav-r">
       <span class="status"><i></i> Server Online</span>
+      <a class="main-link" href="/hosting">Get Hosting Url</a>
       <button class="icon-btn" id="theme" title="Theme" aria-label="Theme">
         <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
