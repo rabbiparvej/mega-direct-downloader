@@ -1237,10 +1237,35 @@ async function mainLinks(link) {
 
   // PixelDrain file (ZIP হলেও ZIP ফাইলের মূল লিংক দেওয়া হয়)
   if ((m = t.match(PD_FILE_RE))) {
-    const info = await pdJson('file/' + m[1] + '/info');
+    const fileId = m[1];
+    const info = await pdJson('file/' + fileId + '/info');
+    const isZip = /\.zip$/i.test(info.name || '') || /zip/i.test(info.mime_type || '');
+
+    if (isZip) {
+      // ZIP-এর ভেতরের প্রতিটি ফাইলের PixelDrain-এর নিজস্ব লিংক
+      const zip = await getPdZip(fileId, info);
+      const encPath = (p) => p.split('/').map(encodeURIComponent).join('/');
+      const items = zip.entries
+        .filter((e) => !e.fullPath.endsWith('/') && !/^__MACOSX\//i.test(e.fullPath))
+        .map((e) => ({ ...e, clean: e.fullPath.replace(/\\/g, '/').replace(/^\/+/, '') }))
+        .filter((e) => VIDEO_EXT.test(e.clean))
+        .sort((a, b) => collator.compare(a.clean, b.clean))
+        .map((e) => ({
+          name: e.clean.split('/').pop(),
+          size: e.uncompSize,
+          sizeText: formatSize(e.uncompSize),
+          links: PD_HOSTS.map((h) => ({
+            label: h.replace('https://', ''),
+            url: h + '/api/file/' + fileId + '/info/zip/' + encPath(e.clean)
+          }))
+        }));
+      if (!items.length) throw new Error('ZIP-এর ভেতরে কোনো ভিডিও পাওয়া যায়নি');
+      return { ok: true, title: info.name || 'ZIP', host: 'PIXELDRAIN ZIP', items };
+    }
+
     return {
       ok: true, title: info.name || 'file', host: 'PIXELDRAIN',
-      items: [pdMainItem(m[1], info.name || 'file', info.size)]
+      items: [pdMainItem(fileId, info.name || 'file', info.size)]
     };
   }
 
@@ -1319,7 +1344,7 @@ app.post('/api/main', async (req, res) => {
 const MAIN_PAGE = String.raw`<!DOCTYPE html>
 <html lang="bn"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Main Host Links</title>
+<title>Hosting Direct Download Links</title>
 <style>
 body{font-family:system-ui,'Hind Siliguri',sans-serif;background:#0c0c16;color:#f4f4fb;margin:0;padding:20px;max-width:860px;margin:auto}
 textarea{width:100%;min-height:130px;padding:14px;border-radius:12px;border:1px solid #333;background:#000;color:#fff;font:13px monospace;box-sizing:border-box}
@@ -1330,8 +1355,7 @@ button.g{background:#2a2a40}
 .m{color:#9494ad;font-size:12px}.e{color:#fb7185}
 a.home{color:#22d3ee;font-size:13px}
 </style></head><body>
-<a class="home" href="/">← Render লিংক পেজ</a>
-<h2>Main Host Direct Links</h2>
+<h2>Hosting Direct Download Links</h2>
 <p class="m">PixelDrain (.com / .dev), MediaFire ও MEGA লিংক দিন, প্রতি লাইনে একটি। এখানকার লিংকগুলো সরাসরি মূল হোস্টের, Render সার্ভারের সাথে কোনো সম্পর্ক নেই।</p>
 <textarea id="t" placeholder="https://pixeldrain.com/u/XXXX&#10;https://pixeldrain.com/l/XXXX&#10;https://mega.nz/folder/XXXX#KEY"></textarea>
 <button id="go">Generate</button>
@@ -1350,7 +1374,7 @@ document.getElementById('go').onclick=function(){
       if(!r.ok){h+='<div class="card e">'+esc(r.error)+'<div class="m">'+esc(r.link)+'</div></div>';return}
       h+='<div class="card"><b>'+esc(r.title)+'</b> <span class="m">'+esc(r.host)+' · '+r.items.length+' ফাইল</span>';
       r.items.forEach(function(it){
-        h+='<div class="it">'+esc(it.name)+' <span class="m">'+esc(it.sizeText)+'</span><br>';
+        h+='<div class="it">'+esc(it.name)+' <span class="m">'+esc(it.sizeText)+'</span><br>'+(it.note?'<div class="m">'+esc(it.note)+'</div>':'');
         it.links.forEach(function(l){
           all.push(l.url);
           h+='<a class="b" href="'+esc(l.url)+'" target="_blank" rel="noopener">'+esc(l.label)+'</a>'+
@@ -1371,7 +1395,7 @@ document.getElementById('out').onclick=function(e){
 };
 </script></body></html>`;
 
-app.get('/main', (req, res) => res.type('html').send(MAIN_PAGE));
+app.get(['/hosting', '/main'], (req, res) => res.type('html').send(MAIN_PAGE));
 // ===== END MAIN HOST LINKS =====
 
 app.get('/health', (req, res) => res.json({ ok: true }));
@@ -1585,7 +1609,6 @@ footer b{background:var(--grad);-webkit-background-clip:text;background-clip:tex
     </div>
     <div class="nav-r">
       <span class="status"><i></i> Server Online</span>
-      <a class="main-link" href="/main">Main Links</a>
       <button class="icon-btn" id="theme" title="Theme" aria-label="Theme">
         <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
