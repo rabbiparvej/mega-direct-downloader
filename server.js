@@ -1520,11 +1520,7 @@ app.post('/api/hosting', async (req, res) => {
 });
 
 const HOSTING_BODY = String.raw`<style>
-.hitem{display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;padding:14px 24px;border-bottom:1px solid var(--line);transition:.15s}
-.hitem:last-child{border-bottom:0}
-.hitem:hover{background:var(--panel-2)}
 .hurl{font:500 11.5px 'JetBrains Mono',monospace;color:var(--muted);margin-top:6px;word-break:break-all;line-height:1.5}
-@media(max-width:720px){.hitem{grid-template-columns:1fr;padding:14px 16px}.hitem .idx{display:none}.hitem .actions .btn{flex:1}}
 </style>
 <div class="orb o1"></div><div class="orb o2"></div><div class="orb o3"></div><div class="grid-bg"></div>
 <div class="wrap">
@@ -1575,11 +1571,18 @@ const HOSTING_BODY = String.raw`<style>
   <div id="results"></div>
   <footer>Powered by <b>MegaDL</b></footer>
 </div>
+<div class="floatbar" id="floatbar">
+  <span id="selCount">0 selected</span>
+  <button class="btn btn-primary btn-sm" id="selCopy">Copy Links</button>
+  <button class="btn btn-ghost btn-sm" id="selTxt">Download .txt</button>
+  <button class="btn btn-ghost btn-sm" id="selClear">Clear</button>
+</div>
+
 <div class="toasts" id="toasts"></div>
 
 <script>
 var $ = function (s) { return document.querySelector(s); };
-var results = [];
+var state = { results: [], sel: {}, q: {}, sort: {} };
 var ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 var ICON_FILE = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 9l5 3-5 3z"/></svg>';
 var ICON_WARN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>';
@@ -1632,11 +1635,6 @@ function saveTxt(name, text) {
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
 }
-function fmt(bytes) {
-  var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, n = bytes;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return n.toFixed(i === 0 ? 0 : 2) + ' ' + u[i];
-}
 function extOf(name) {
   var m = /\.([A-Za-z0-9]+)$/.exec(name || '');
   return m ? m[1] : 'file';
@@ -1647,13 +1645,13 @@ function srcClass(host) {
   if (/^(FOLDER|FILE)/.test(host)) return 'mf';
   return 'mega';
 }
-function allUrls() {
-  var out = [];
-  results.forEach(function (r) {
-    if (r.ok) r.items.forEach(function (it) { it.links.forEach(function (l) { out.push(l.url); }); });
-  });
-  return out;
+function urlOf(it) { return it.links[0].url; }
+function fmt(bytes) {
+  var u = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0, n = bytes;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i === 0 ? 0 : 2) + ' ' + u[i];
 }
+
 function countLinks() {
   $('#counter').textContent = $('#links').value.split(/\s+/).filter(Boolean).length + ' লিংক';
 }
@@ -1670,96 +1668,239 @@ $('#clear').addEventListener('click', function () {
   $('#links').value = ''; countLinks(); $('#links').focus();
 });
 
-function itemHtml(it, i) {
-  var links = it.links.map(function (l) {
-    return '<div class="hurl">' + esc(l.url) + '</div>';
-  }).join('');
-  var first = it.links[0];
-  return '<li class="hitem">' +
-    '<div class="idx">' + (i + 1) + '</div>' +
+function visible(ri) {
+  var r = state.results[ri];
+  var q = (state.q[ri] || '').toLowerCase();
+  var list = r.items.filter(function (it) {
+    return !q || ((it.path || '') + ' ' + it.name).toLowerCase().indexOf(q) > -1;
+  });
+  var s = state.sort[ri] || 'default';
+  if (s === 'name') list.sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true }); });
+  if (s === 'big') list.sort(function (a, b) { return (b.size || 0) - (a.size || 0); });
+  if (s === 'small') list.sort(function (a, b) { return (a.size || 0) - (b.size || 0); });
+  return list;
+}
+
+function itemHtml(it) {
+  var url = urlOf(it);
+  var on = !!state.sel[url];
+  return '<li class="item' + (on ? ' sel' : '') + '">' +
+    '<input type="checkbox" class="cb" data-pick="' + esc(url) + '"' + (on ? ' checked' : '') + '>' +
+    '<div class="idx">' + it.index + '</div>' +
     '<div><div class="name">' + esc(it.name) + '</div>' +
     '<div class="sub"><span class="pill ext">' + esc(extOf(it.name)) + '</span>' +
     (it.sizeText ? '<span class="pill">' + esc(it.sizeText) + '</span>' : '') +
-    '<span class="pill">' + esc(first.label) + '</span>' +
-    (it.path ? '<span>' + esc(it.path) + '</span>' : '') + '</div>' + links + '</div>' +
+    '<span class="pill">' + esc(it.links[0].label) + '</span>' +
+    (it.path ? '<span>' + esc(it.path) + '</span>' : '') + '</div>' +
+    '<div class="hurl">' + esc(url) + '</div></div>' +
     '<div class="actions">' +
-    '<button class="btn btn-ghost btn-sm" data-copy="' + esc(first.url) + '">Copy</button>' +
-    '<a class="btn btn-primary btn-sm" href="' + esc(first.url) + '" target="_blank" rel="noopener">Download</a>' +
+    '<button class="btn btn-ghost btn-sm" data-copy="' + esc(url) + '">Copy</button>' +
+    '<a class="btn btn-primary btn-sm" href="' + esc(url) + '" target="_blank" rel="noopener">Download</a>' +
     '</div></li>';
 }
 
-function render(list) {
-  results = list;
+function listHtml(ri) {
+  var items = visible(ri);
+  if (!items.length) return '<div class="empty">কোনো ফাইল পাওয়া যায়নি</div>';
+  return '<ul class="list">' + items.map(itemHtml).join('') + '</ul>';
+}
+
+function refreshList(ri) {
+  var holder = document.querySelector('[data-list="' + ri + '"]');
+  if (holder) holder.innerHTML = listHtml(ri);
+  syncPickAll(ri);
+  updateFloat();
+}
+
+function syncPickAll(ri) {
+  var box = document.querySelector('[data-pickall="' + ri + '"]');
+  if (!box) return;
+  var items = visible(ri);
+  box.checked = items.length > 0 && items.every(function (it) { return state.sel[urlOf(it)]; });
+}
+
+function selectedUrls() {
+  return Object.keys(state.sel).filter(function (k) { return state.sel[k]; });
+}
+
+function updateFloat() {
+  var n = selectedUrls().length;
+  $('#selCount').textContent = n + ' টি সিলেক্টেড';
+  $('#floatbar').classList.toggle('show', n > 0);
+}
+
+function allUrls() {
+  var out = [];
+  state.results.forEach(function (r) { if (r.ok) r.items.forEach(function (x) { out.push(urlOf(x)); }); });
+  return out;
+}
+
+function totalBytes() {
+  var t = 0;
+  state.results.forEach(function (r) { if (r.ok) r.items.forEach(function (x) { t += x.size || 0; }); });
+  return t;
+}
+
+function showSkeleton() {
+  $('#results').innerHTML = '<section class="card folder"><div class="skeleton"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div></section>';
+}
+
+function render(results) {
+  state.results = results;
+  state.sel = {};
+  state.q = {};
+  state.sort = {};
+  updateFloat();
+
   var box = $('#results');
   box.innerHTML = '';
-  var ok = 0, files = 0, bytes = 0;
-  list.forEach(function (r) {
-    if (r.ok) { ok++; files += r.items.length; r.items.forEach(function (x) { bytes += x.size || 0; }); }
+
+  var okCount = 0, fileCount = 0;
+  results.forEach(function (r) {
+    if (r.ok) {
+      okCount++; fileCount += r.items.length;
+      r.items.forEach(function (it, i) { it.index = i + 1; });
+    }
   });
-  if (files > 0) {
+
+  if (fileCount > 0) {
     var st = document.createElement('div');
     st.className = 'stats';
     st.innerHTML =
-      '<div class="card stat"><small>Sources</small><strong>' + ok + '</strong></div>' +
-      '<div class="card stat"><small>Videos</small><strong>' + files + '</strong></div>' +
-      '<div class="card stat"><small>Total Size</small><strong>' + esc(fmt(bytes)) + '</strong></div>';
+      '<div class="card stat"><small>Sources</small><strong>' + okCount + '</strong></div>' +
+      '<div class="card stat"><small>Videos</small><strong>' + fileCount + '</strong></div>' +
+      '<div class="card stat"><small>Total Size</small><strong>' + esc(fmt(totalBytes())) + '</strong></div>';
     box.appendChild(st);
+
     var bar = document.createElement('div');
     bar.className = 'card topbar';
     bar.innerHTML =
       '<div><div class="f-title">সব ফাইলের Hosting Download লিংক</div>' +
-      '<div class="f-meta">মোট ' + files + ' টি ফাইল প্রস্তুত</div></div>' +
+      '<div class="f-meta">মোট ' + fileCount + ' টি ফাইল প্রস্তুত</div></div>' +
       '<div class="tb-actions">' +
       '<button class="btn btn-primary" data-copyevery="1">Copy All Links</button>' +
       '<button class="btn btn-ghost" data-txtevery="1">Download .txt</button></div>';
     box.appendChild(bar);
   }
-  list.forEach(function (r, ri) {
+
+  results.forEach(function (r, ri) {
     var el = document.createElement('section');
     el.className = 'card folder';
     el.style.animationDelay = (ri * 70) + 'ms';
+
     if (!r.ok) {
       el.innerHTML = '<div class="err">' + ICON_WARN + '<div>' + esc(r.error || 'Error') +
         '<div class="f-meta">' + esc(r.link) + '</div></div></div>';
       box.appendChild(el);
       return;
     }
+
     var s = srcClass(r.host);
     el.innerHTML =
       '<div class="f-head"><div class="f-id"><div class="f-ico">' + (r.items.length > 1 ? ICON_FOLDER : ICON_FILE) + '</div>' +
       '<div style="min-width:0"><div class="f-title">' + esc(r.title) + '</div>' +
       '<div class="f-meta"><span class="src ' + s + '">' + esc(r.host) + '</span>' +
       '<span>' + r.items.length + ' ফাইল</span></div></div></div>' +
-      '<div class="f-tools"><button class="btn btn-ghost btn-sm" data-copyall="' + ri + '">Copy Folder Links</button></div></div>' +
-      (r.items.length
-        ? '<ul class="list">' + r.items.map(itemHtml).join('') + '</ul>'
-        : '<div class="empty">কোনো ফাইল পাওয়া যায়নি</div>');
+      '<div class="f-tools">' +
+      '<input class="search" placeholder="Search..." data-search="' + ri + '">' +
+      '<select class="select" data-sort="' + ri + '">' +
+      '<option value="default">Default</option><option value="name">Name A-Z</option>' +
+      '<option value="big">Size: Large</option><option value="small">Size: Small</option></select>' +
+      '<button class="btn btn-ghost btn-sm" data-copyall="' + ri + '">Copy Folder Links</button></div></div>' +
+      (r.items.length > 1
+        ? '<div class="selbar"><input type="checkbox" class="cb" data-pickall="' + ri + '"><span>সব সিলেক্ট করুন</span></div>'
+        : '') +
+      '<div data-list="' + ri + '">' + listHtml(ri) + '</div>';
     box.appendChild(el);
   });
 }
 
 $('#results').addEventListener('click', function (e) {
   var t = e.target;
+
   var c = t.closest('[data-copy]');
   if (c) {
-    copyText(c.getAttribute('data-copy')).then(function () { flash(c, 'Copied!'); toast('লিংক কপি হয়েছে'); });
+    copyText(c.getAttribute('data-copy')).then(function () {
+      flash(c, 'Copied!');
+      toast('লিংক কপি হয়েছে');
+    });
     return;
   }
+
   var ev = t.closest('[data-copyevery]');
   if (ev) {
     var every = allUrls();
-    copyText(every.join('\n')).then(function () { flash(ev, 'Copied ' + every.length + '!'); toast(every.length + ' টি লিংক কপি হয়েছে'); });
+    copyText(every.join('\n')).then(function () {
+      flash(ev, 'Copied ' + every.length + '!');
+      toast(every.length + ' টি লিংক কপি হয়েছে');
+    });
     return;
   }
+
   var tx = t.closest('[data-txtevery]');
-  if (tx) { saveTxt('hosting-links.txt', allUrls().join('\n')); toast('links.txt ডাউনলোড শুরু হয়েছে'); return; }
+  if (tx) {
+    saveTxt('hosting-links.txt', allUrls().join('\n'));
+    toast('links.txt ডাউনলোড শুরু হয়েছে');
+    return;
+  }
+
   var a = t.closest('[data-copyall]');
   if (a) {
-    var r = results[parseInt(a.getAttribute('data-copyall'), 10)];
-    var urls = [];
-    r.items.forEach(function (it) { it.links.forEach(function (l) { urls.push(l.url); }); });
-    copyText(urls.join('\n')).then(function () { flash(a, 'Copied!'); toast(urls.length + ' টি লিংক কপি হয়েছে'); });
+    var r = state.results[parseInt(a.getAttribute('data-copyall'), 10)];
+    copyText(r.items.map(urlOf).join('\n')).then(function () {
+      flash(a, 'Copied!');
+      toast(r.items.length + ' টি লিংক কপি হয়েছে');
+    });
   }
+});
+
+$('#results').addEventListener('change', function (e) {
+  var t = e.target;
+  var pick = t.getAttribute('data-pick');
+  if (pick !== null) {
+    state.sel[pick] = t.checked;
+    var li = t.closest('.item');
+    if (li) li.classList.toggle('sel', t.checked);
+    var holder = t.closest('[data-list]');
+    if (holder) syncPickAll(parseInt(holder.getAttribute('data-list'), 10));
+    updateFloat();
+    return;
+  }
+  var pa = t.getAttribute('data-pickall');
+  if (pa !== null) {
+    var ri = parseInt(pa, 10);
+    visible(ri).forEach(function (it) { state.sel[urlOf(it)] = t.checked; });
+    refreshList(ri);
+    return;
+  }
+  var so = t.getAttribute('data-sort');
+  if (so !== null) {
+    var ri2 = parseInt(so, 10);
+    state.sort[ri2] = t.value;
+    refreshList(ri2);
+  }
+});
+
+$('#results').addEventListener('input', function (e) {
+  var s = e.target.getAttribute('data-search');
+  if (s === null) return;
+  var ri = parseInt(s, 10);
+  state.q[ri] = e.target.value.trim();
+  refreshList(ri);
+});
+
+$('#selCopy').addEventListener('click', function () {
+  var urls = selectedUrls();
+  copyText(urls.join('\n')).then(function () { toast(urls.length + ' টি লিংক কপি হয়েছে'); });
+});
+$('#selTxt').addEventListener('click', function () {
+  saveTxt('hosting-selected.txt', selectedUrls().join('\n'));
+  toast('selected.txt ডাউনলোড শুরু হয়েছে');
+});
+$('#selClear').addEventListener('click', function () {
+  state.sel = {};
+  state.results.forEach(function (r, ri) { if (r.ok) refreshList(ri); });
+  updateFloat();
 });
 
 function generate() {
@@ -1770,7 +1911,7 @@ function generate() {
   btn.disabled = true;
   var old = btn.innerHTML;
   btn.innerHTML = '<span class="spinner"></span> Loading...';
-  $('#results').innerHTML = '<section class="card folder"><div class="skeleton"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div></section>';
+  showSkeleton();
   fetch('/api/hosting', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
