@@ -1,5 +1,7 @@
 const express = require('express');
 const zlib = require('zlib');
+const dns = require('dns').promises;
+const net = require('net');
 const { Readable } = require('stream');
 const { File } = require('megajs');
 
@@ -1187,6 +1189,173 @@ function pdMainItem(host, id, name, size) {
   };
 }
 
+// ---------- পাবলিক Video Folder (h5ai / Apache / Nginx ইত্যাদি) ----------
+function isPrivateIp(ip) {
+  ip = String(ip).toLowerCase();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) ip = mapped[1];
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  return ip === '::1' || ip === '::' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip);
+}
+
+async function assertPublicHost(hostname) {
+  const h = String(hostname).replace(/^\[|\]$/g, '');
+  if (/^(localhost|.*\.local|.*\.internal)$/i.test(h)) throw new Error('এই হোস্ট ব্যবহার করা যাবে না');
+  const addrs = net.isIP(h) ? [{ address: h }] : await dns.lookup(h, { all: true });
+  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error('এই হোস্ট ব্যবহার করা যাবে না');
+}
+
+async function safeGetText(url, hops = 0) {
+  const u = new URL(url);
+  if (!/^https?:$/.test(u.protocol)) throw new Error('শুধু http/https লিংক দিন');
+  await assertPublicHost(u.hostname);
+  const r = await fetch(u, {
+    headers: { 'User-Agent': UA, Accept: 'text/html,*/*;q=0.8' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000)
+  });
+  const loc = r.headers.get('location');
+  if (r.status >= 300 && r.status < 400 && loc) {
+    try { if (r.body) await r.body.cancel(); } catch (e) {}
+    if (hops >= 4) throw new Error('অনেকবার redirect হয়েছে');
+    return safeGetText(new URL(loc, u).href, hops + 1);
+  }
+  if (!r.ok) {
+    try { if (r.body) await r.body.cancel(); } catch (e) {}
+    throw new Error('Folder খোলা যায়নি (' + r.status + ')');
+  }
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > 8 * 1024 * 1024) throw new Error('Folder পেজ অনেক বড়');
+  return { html: buf.toString('utf8'), url: u.href };
+}
+
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
+
+function dirPath(u) {
+  const p = safeDecode(new URL(u).pathname);
+  return p.endsWith('/') ? p : p + '/';
+}
+
+function sizeFromTail(tail) {
+  const t = tail.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
+  let m = /(\d[\d.,]*)\s*(TB|GB|MB|KB|B|T|G|M|K)\b/i.exec(t);
+  if (m) {
+    const mult = { B: 1, K: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[m[2].charAt(0).toUpperCase()];
+    return Math.round(parseFloat(m[1].replace(/,/g, '')) * mult) || 0;
+  }
+  m = /\d{1,2}:\d{2}\s+(\d{3,})\b/.exec(t);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+// একটি Folder পেজের HTML থেকে ফাইল ও সাব-ফোল্ডার বের করে
+function parseDirListing(html, baseUrl) {
+  const basePath = dirPath(baseUrl);
+  const baseHost = new URL(baseUrl).host;
+  const re = /<a\s[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>[\s\S]*?<\/a>/gi;
+  const hits = [];
+  let m;
+  while ((m = re.exec(html))) hits.push({ href: m[1], start: m.index, end: re.lastIndex });
+
+  const files = [];
+  const dirs = [];
+  const seen = new Set();
+  hits.forEach((h, i) => {
+    const href = h.href.replace(/&amp;/g, '&').trim();
+    if (!href || href.charAt(0) === '#' || /^(javascript|mailto):/i.test(href) || /[?#]/.test(href)) return;
+    let abs;
+    try { abs = new URL(href, baseUrl); } catch (e) { return; }
+    if (abs.host !== baseHost) return;
+    const path = safeDecode(abs.pathname);
+    if (!path.startsWith(basePath) || path === basePath || seen.has(path)) return;
+    seen.add(path);
+    if (path.endsWith('/')) { dirs.push(abs.href); return; }
+    if (!VIDEO_EXT.test(path)) return;
+    const nextStart = i + 1 < hits.length ? hits[i + 1].start : Math.min(html.length, h.end + 400);
+    const tail = html.slice(h.end, Math.min(nextStart, h.end + 600));
+    files.push({
+      url: abs.href,
+      name: path.split('/').pop(),
+      rel: path.slice(basePath.length).split('/').slice(0, -1).join(' / '),
+      size: sizeFromTail(tail)
+    });
+  });
+  return { files, dirs };
+}
+
+async function listOpenDir(link) {
+  const start = new URL(link).href;
+  const queue = [{ url: start, depth: 0, rel: '' }];
+  const visited = new Set();
+  const files = [];
+  let pages = 0;
+  let rootTitle = '';
+
+  while (queue.length && pages < 40 && files.length < 3000) {
+    const cur = queue.shift();
+    let page;
+    try {
+      page = await safeGetText(cur.url);
+    } catch (e) {
+      if (cur.depth === 0) throw e;
+      continue;
+    }
+    const key = dirPath(page.url);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    pages++;
+    if (cur.depth === 0) {
+      const segs = key.split('/').filter(Boolean);
+      rootTitle = segs.slice(-2).join(' / ') || new URL(page.url).hostname;
+    }
+    const base = page.url.endsWith('/') ? page.url : page.url + '/';
+    const parsed = parseDirListing(page.html, base);
+    parsed.files.forEach((f) => files.push({ ...f, rel: [cur.rel, f.rel].filter(Boolean).join(' / ') }));
+    if (cur.depth < 3) {
+      parsed.dirs.forEach((d) => {
+        const name = dirPath(d).split('/').filter(Boolean).pop() || '';
+        queue.push({ url: d, depth: cur.depth + 1, rel: [cur.rel, name].filter(Boolean).join(' / ') });
+      });
+    }
+  }
+
+  files.sort((a, b) => collator.compare(a.rel, b.rel) || collator.compare(a.name, b.name));
+  const hostname = new URL(start).hostname;
+  return {
+    ok: true,
+    title: rootTitle || hostname,
+    host: 'FOLDER · ' + hostname,
+    items: files.map((f) => ({
+      name: f.name,
+      path: f.rel,
+      size: f.size,
+      sizeText: formatSize(f.size),
+      links: [{ label: hostname, url: f.url }]
+    }))
+  };
+}
+
+async function openFileItem(link) {
+  const u = new URL(link);
+  await assertPublicHost(u.hostname);
+  let size = 0;
+  try {
+    const r = await fetch(u, { method: 'HEAD', headers: { 'User-Agent': UA }, redirect: 'manual', signal: AbortSignal.timeout(8000) });
+    size = parseInt(r.headers.get('content-length'), 10) || 0;
+  } catch (e) {}
+  const name = safeDecode(u.pathname.split('/').pop() || 'file');
+  return {
+    ok: true, title: name, host: 'FILE · ' + u.hostname,
+    items: [{ name, path: '', size, sizeText: formatSize(size), links: [{ label: u.hostname, url: u.href }] }]
+  };
+}
+
 async function mainLinks(link) {
   const t = String(link).trim();
   const host = pdHostOf(t);
@@ -1301,7 +1470,15 @@ async function mainLinks(link) {
     return { ok: true, title: name, host: 'MEDIAFIRE', items: await mfMainItems([{ key, name, size }]) };
   }
 
-  throw new Error('শুধু MEGA, MediaFire বা PixelDrain লিংক দিন');
+  // পাবলিক Video Folder বা সরাসরি ভিডিও ফাইলের লিংক
+  if (/^https?:\/\//i.test(t)) {
+    let u;
+    try { u = new URL(t); } catch (e) { throw new Error('লিংকটি সঠিক নয়'); }
+    if (VIDEO_EXT.test(u.pathname)) return openFileItem(t);
+    return listOpenDir(t);
+  }
+
+  throw new Error('লিংকটি চেনা যায়নি');
 }
 
 // MediaFire-এর আসল direct লিংক (download*.mediafire.com)
@@ -1366,17 +1543,18 @@ const HOSTING_BODY = String.raw`<style>
 
   <header class="hero">
     <h1>Get Hosting Url</h1>
-    <p>PixelDrain, MediaFire বা MEGA লিংক দিন। যে ডোমেইনের লিংক দেবেন (.com বা .dev), শুধু সেই ডোমেইনেরই Direct Download লিংক পাবেন। এখানকার লিংকে Render বা MegaDL সার্ভারের কোনো সম্পর্ক নেই।</p>
+    <p>PixelDrain, MediaFire, MEGA বা যেকোনো পাবলিক Video Folder লিংক দিন। যে ডোমেইনের লিংক দেবেন (.com বা .dev), শুধু সেই ডোমেইনেরই Direct Download লিংক পাবেন। এখানকার লিংকে Render বা MegaDL সার্ভারের কোনো সম্পর্ক নেই।</p>
     <div class="chips">
       <span class="chip"><b style="background:var(--a1)"></b>PixelDrain .com / .dev</span>
       <span class="chip"><b style="background:var(--a2)"></b>MediaFire</span>
       <span class="chip"><b style="background:var(--err)"></b>MEGA</span>
+      <span class="chip"><b style="background:var(--ok)"></b>Public Video Folder</span>
     </div>
   </header>
 
   <section class="card input-card">
     <div class="ta-wrap">
-      <textarea id="links" spellcheck="false" placeholder="প্রতি লাইনে একটি করে লিংক দিন&#10;https://pixeldrain.com/u/XXXXXXXX&#10;https://pixeldrain.dev/u/XXXXXXXX&#10;https://pixeldrain.com/l/XXXXXXXX"></textarea>
+      <textarea id="links" spellcheck="false" placeholder="প্রতি লাইনে একটি করে লিংক দিন&#10;https://pixeldrain.com/u/XXXXXXXX&#10;https://pixeldrain.dev/u/XXXXXXXX&#10;https://example.com/TV-Series/Show/Season%2001/"></textarea>
       <div class="ta-tools">
         <span class="counter" id="counter">0 লিংক</span>
         <span style="display:flex;gap:8px">
@@ -1466,6 +1644,7 @@ function extOf(name) {
 function srcClass(host) {
   if (/^MEDIAFIRE/.test(host)) return 'mf';
   if (/^PIXELDRAIN/.test(host)) return 'pd';
+  if (/^(FOLDER|FILE)/.test(host)) return 'mf';
   return 'mega';
 }
 function allUrls() {
@@ -1501,7 +1680,8 @@ function itemHtml(it, i) {
     '<div><div class="name">' + esc(it.name) + '</div>' +
     '<div class="sub"><span class="pill ext">' + esc(extOf(it.name)) + '</span>' +
     (it.sizeText ? '<span class="pill">' + esc(it.sizeText) + '</span>' : '') +
-    '<span class="pill">' + esc(first.label) + '</span></div>' + links + '</div>' +
+    '<span class="pill">' + esc(first.label) + '</span>' +
+    (it.path ? '<span>' + esc(it.path) + '</span>' : '') + '</div>' + links + '</div>' +
     '<div class="actions">' +
     '<button class="btn btn-ghost btn-sm" data-copy="' + esc(first.url) + '">Copy</button>' +
     '<a class="btn btn-primary btn-sm" href="' + esc(first.url) + '" target="_blank" rel="noopener">Download</a>' +
